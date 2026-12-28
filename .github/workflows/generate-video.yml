@@ -106,7 +106,19 @@ jobs:
               else:
                   body["mode"]="text"
               print("Submitting shot "+str(index+1)+"/"+str(segments)+" using "+model+" "+size)
-              created=call("https://apihub.agnes-ai.com/v1/videos",json.dumps(body).encode())
+              created=None
+              for retry in range(5):
+                  try:
+                      created=call("https://apihub.agnes-ai.com/v1/videos",json.dumps(body).encode())
+                      break
+                  except RuntimeError as e:
+                      if "RATE_LIMIT" in str(e) and retry<4:
+                          wait=30*(2**retry)
+                          print("Agnes rate limit; automatic retry in "+str(wait)+" seconds.")
+                          time.sleep(wait)
+                          continue
+                      raise
+              if created is None: raise SystemExit("Agnes did not accept the video request after retries.")
               video_id=created.get("video_id")
               if not video_id: raise SystemExit("No video_id returned: "+json.dumps(created)[:1200])
               result=None
