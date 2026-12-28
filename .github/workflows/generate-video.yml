@@ -1,0 +1,138 @@
+name: Generate SYK AI Video (Agnes Free Flash)
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "Paste the cinematic prompt from SYK Futurestic AI"
+        required: true
+        type: string
+      seconds:
+        description: "Video duration (seconds)"
+        required: true
+        type: choice
+        options: ["5", "8", "10", "12"]
+        default: "5"
+      aspect_ratio:
+        description: "Video shape"
+        required: true
+        type: choice
+        options: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"]
+        default: "9:16"
+      image_url:
+        description: "Optional public image URL for image-to-video (leave blank for text-to-video)"
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: syk-video-generation
+  cancel-in-progress: false
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Create and wait for video
+        env:
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+          PROMPT: ${{ inputs.prompt }}
+          SECONDS: ${{ inputs.seconds }}
+          ASPECT_RATIO: ${{ inputs.aspect_ratio }}
+          IMAGE_URL: ${{ inputs.image_url }}
+        run: |
+          python - <<'PY'
+          import json, os, sys, time, urllib.request, urllib.error
+          key = os.environ.get("AGNES_API_KEY", "")
+          if not key:
+              raise SystemExit("Missing AGNES_API_KEY repository secret.")
+          prompt = os.environ.get("PROMPT", "").strip()
+          if not prompt:
+              raise SystemExit("Prompt is required.")
+          seconds = os.environ.get("SECONDS", "5")
+          if seconds not in {"5", "8", "10", "12"}:
+              raise SystemExit("Unsupported duration.")
+          ratio = os.environ.get("ASPECT_RATIO", "9:16")
+          if ratio not in {"9:16", "16:9", "1:1", "4:3", "3:4", "21:9"}:
+              raise SystemExit("Unsupported aspect ratio.")
+          image_url = os.environ.get("IMAGE_URL", "").strip()
+          model = "agnes-video-2.5-flash"
+          body = {
+              "model": model,
+              "prompt": prompt,
+              "seconds": seconds,
+              "mode": "keyframe" if image_url else "text",
+              "size": "720P",
+              "aspect_ratio": ratio,
+              "n": 1
+          }
+          if image_url:
+              if not image_url.startswith("https://"):
+                  raise SystemExit("Image URL must use HTTPS.")
+              body["first_frame"] = image_url
+          def request(url, data=None):
+              req = urllib.request.Request(
+                  url, data=data,
+                  headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+                  method="POST" if data is not None else "GET")
+              try:
+                  with urllib.request.urlopen(req, timeout=60) as r:
+                      return json.loads(r.read().decode("utf-8"))
+              except urllib.error.HTTPError as e:
+                  detail = e.read().decode("utf-8", "replace")[:1200]
+                  if e.code == 429:
+                      raise RuntimeError("RATE_LIMIT: " + detail)
+                  raise RuntimeError("Agnes API HTTP " + str(e.code) + ": " + detail)
+          created = request("https://apihub.agnes-ai.com/v1/videos",
+                            json.dumps(body).encode("utf-8"))
+          video_id = created.get("video_id")
+          if not video_id:
+              raise SystemExit("Agnes did not return video_id: " + json.dumps(created)[:1200])
+          print("Video task created. Waiting for completion; ID: " + video_id)
+          result = None
+          for attempt in range(180):
+              time.sleep(8)
+              try:
+                  result = request("https://apihub.agnes-ai.com/agnesapi?video_id="
+                                   + urllib.parse.quote(video_id)
+                                   + "&model_name=" + model)
+              except RuntimeError as e:
+                  if "RATE_LIMIT" in str(e):
+                      print("Rate limited; waiting 30 seconds before retry.")
+                      time.sleep(30)
+                      continue
+                  raise
+              status = result.get("status", "unknown")
+              progress = result.get("progress", 0)
+              print("Video status: " + str(status) + " | progress: " + str(progress) + "%")
+              if status == "completed":
+                  break
+              if status == "failed":
+                  raise SystemExit("Video generation failed: " + json.dumps(result.get("error", result))[:1200])
+          else:
+              raise SystemExit("Timed out waiting for video. Check Agnes console using video ID: " + video_id)
+          url = result.get("url")
+          if not url or not url.startswith("https://"):
+              raise SystemExit("Agnes completed but returned no valid HTTPS video URL.")
+          print("Downloading completed video...")
+          req = urllib.request.Request(url, headers={"User-Agent": "SYK-Futurestic-AI"})
+          with urllib.request.urlopen(req, timeout=180) as r, open("syk-generated-video.mp4", "wb") as f:
+              while True:
+                  chunk = r.read(1024 * 1024)
+                  if not chunk: break
+                  f.write(chunk)
+          if os.path.getsize("syk-generated-video.mp4") < 1024:
+              raise SystemExit("Downloaded file is unexpectedly small.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write("# SYK Futurestic AI — Video ready\n\n")
+              f.write("Model: `" + model + "`  \n")
+              f.write("Resolution: 720P  \nDuration: " + seconds + " seconds  \nAspect ratio: " + ratio + "\n\n")
+              f.write("The MP4 is attached below as a downloadable workflow artifact.\n")
+          print("Video downloaded successfully.")
+          PY
+      - name: Upload MP4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SYK-Futurestic-AI-Video
+          path: syk-generated-video.mp4
+          if-no-files-found: error
+          retention-days: 7
