@@ -98,7 +98,7 @@ jobs:
               shot_prompt=prompt
               if index:
                   shot_prompt += "\n\nCONTINUITY: This is shot "+str(index+1)+" of "+str(segments)+". Continue the exact same character, face, hair, age, body, costume, props, environment and cinematic style from the supplied first frame. Continue the action naturally; do not redesign or replace the character. Begin exactly from the supplied frame."
-              body={"model":model,"prompt":shot_prompt,"seconds":seconds,"size":size,"aspect_ratio":"9:16","n":1}
+              body={"model":model,"prompt":shot_prompt,"seconds":seconds,"size":size,"n":1}
               if index==0 and image_url:
                   body["mode"]="keyframe"; body["first_frame"]=image_url
               elif previous_frame:
@@ -119,7 +119,7 @@ jobs:
                           continue
                       raise
               if created is None: raise SystemExit("Agnes did not accept the video request after retries.")
-              video_id=created.get("video_id")
+              video_id=created.get("video_id") or created.get("task_id") or created.get("id")
               if not video_id: raise SystemExit("No video_id returned: "+json.dumps(created)[:1200])
               result=None
               for attempt in range(180):
@@ -135,8 +135,8 @@ jobs:
                   if status=="completed": break
                   if status=="failed": raise SystemExit("Shot failed: "+json.dumps(result.get("error",result))[:1200])
               else: raise SystemExit("Timed out waiting for shot "+str(index+1)+"; video ID "+video_id)
-              url=result.get("url")
-              if not url or not url.startswith("https://"): raise SystemExit("No valid video URL returned.")
+              url=result.get("url") or (result.get("metadata") or {}).get("url")
+              if not url or not url.startswith("https://"): raise SystemExit("No valid video URL returned: "+json.dumps(result)[:1200])
               clip="shot-"+str(index+1).zfill(2)+".mp4"
               req=urllib.request.Request(url,headers={"User-Agent":"SYK-Futurestic-AI"})
               with urllib.request.urlopen(req,timeout=240) as r,open(clip,"wb") as f:
