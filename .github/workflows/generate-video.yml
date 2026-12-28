@@ -91,6 +91,7 @@ jobs:
               except urllib.error.HTTPError as e:
                   detail=e.read().decode("utf-8","replace")[:1500]
                   if e.code==429: raise RuntimeError("RATE_LIMIT: "+detail)
+                  if e.code in (502,503,504): raise RuntimeError("TEMPORARY_UNAVAILABLE: "+detail)
                   raise RuntimeError("Agnes HTTP "+str(e.code)+": "+detail)
           clips=[]
           previous_frame=None
@@ -112,9 +113,9 @@ jobs:
                       created=call("https://apihub.agnes-ai.com/v1/videos",json.dumps(body).encode())
                       break
                   except RuntimeError as e:
-                      if "RATE_LIMIT" in str(e) and retry<4:
-                          wait=30*(2**retry)
-                          print("Agnes rate limit; automatic retry in "+str(wait)+" seconds.")
+                      if ("RATE_LIMIT" in str(e) or "TEMPORARY_UNAVAILABLE" in str(e) or "video_queue_full" in str(e)) and retry<4:
+                          wait=60*(2**retry)
+                          print("Agnes queue/rate limit or temporary outage; automatic retry in "+str(wait)+" seconds.")
                           time.sleep(wait)
                           continue
                       raise
