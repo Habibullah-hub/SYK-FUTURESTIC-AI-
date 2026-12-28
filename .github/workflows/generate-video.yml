@@ -19,9 +19,15 @@ on:
         options: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"]
         default: "9:16"
       image_url:
-        description: "Optional public image URL for image-to-video (leave blank for text-to-video)"
+        description: "Optional public HTTPS image URL for image-to-video (leave blank for text-to-video)"
         required: false
         type: string
+      confirm_free:
+        description: "Confirm the Agnes dashboard shows $0 for this Flash request"
+        required: true
+        type: choice
+        options: ["No - stop", "Yes - verified $0"]
+        default: "No - stop"
 permissions:
   contents: read
 concurrency:
@@ -38,10 +44,13 @@ jobs:
           PROMPT: ${{ inputs.prompt }}
           SECONDS: ${{ inputs.seconds }}
           ASPECT_RATIO: ${{ inputs.aspect_ratio }}
-          IMAGE_URL: ${{ inputs.image_url }}\n          CONFIRM_FREE: ${{ inputs.confirm_free }}
+          IMAGE_URL: ${{ inputs.image_url }}
+          CONFIRM_FREE: ${{ inputs.confirm_free }}
         run: |
           python - <<'PY'
           import json, os, sys, time, urllib.request, urllib.error, urllib.parse
+          if os.environ.get("CONFIRM_FREE") != "Yes - verified $0":
+              raise SystemExit("Stopped safely: verify the current Agnes price is $0 before generation.")
           key = os.environ.get("AGNES_API_KEY", "")
           if not key:
               raise SystemExit("Missing AGNES_API_KEY repository secret.")
