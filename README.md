@@ -14,7 +14,7 @@ A mobile-first cinematic AI video studio and prompt director.
 1. Open the GitHub Pages app.
 2. Write a scene and tap **Build cinematic prompt**.
 3. Tap **Generate video**. The prompt is copied and the secure GitHub Actions workflow opens.
-4. Tap **Run workflow**, paste the prompt, choose duration and aspect ratio, then run it.
+4. Tap **Run workflow**, paste the prompt, choose duration and aspect ratio, and select **Yes - verified $0** only after confirming the Agnes dashboard shows a $0 price for your account. Otherwise leave the default and the workflow stops safely.
 5. Wait for the workflow to finish successfully.
 6. Open the run and download the `SYK-Futurestic-AI-Video` artifact ZIP. Extract the MP4 on your phone.
 
