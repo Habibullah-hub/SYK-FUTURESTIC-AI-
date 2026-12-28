@@ -1,4 +1,4 @@
-name: Generate SYK AI Video (Agnes Free Flash)
+name: Generate SYK AI Video (multi-shot MP4 with character continuity)
 on:
   workflow_dispatch:
     inputs:
@@ -7,26 +7,38 @@ on:
         required: true
         type: string
       seconds:
-        description: "Video duration (seconds)"
+        description: "Duration of each shot (model maximum is 12 seconds)"
         required: true
         type: choice
-        options: ["5", "8", "10", "12"]
-        default: "5"
-      aspect_ratio:
-        description: "Video shape"
+        options: ["4", "5", "8", "10", "12"]
+        default: "12"
+      segments:
+        description: "Number of connected shots (stitched into one MP4)"
         required: true
         type: choice
-        options: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"]
-        default: "9:16"
+        options: ["1", "2", "3", "5", "10"]
+        default: "1"
+      model:
+        description: "Flash is free-tier 720P; standard model may be paid"
+        required: true
+        type: choice
+        options: ["agnes-video-2.5-flash", "agnes-video-2.5"]
+        default: "agnes-video-2.5-flash"
+      size:
+        description: "Flash supports 720P only. Higher quality requires standard model."
+        required: true
+        type: choice
+        options: ["720P", "1080P", "2K"]
+        default: "720P"
       image_url:
-        description: "Optional public HTTPS image URL for image-to-video (leave blank for text-to-video)"
+        description: "Optional public HTTPS character reference image URL"
         required: false
         type: string
-      confirm_free:
-        description: "Confirm the Agnes dashboard shows $0 for this Flash request"
+      confirm_paid:
+        description: "Only choose yes after checking Agnes price and accepting any charge"
         required: true
         type: choice
-        options: ["No - stop", "Yes - verified $0"]
+        options: ["No - stop", "Yes - I accept the current price"]
         default: "No - stop"
 permissions:
   contents: read
@@ -36,112 +48,110 @@ concurrency:
 jobs:
   generate:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
-      - name: Create and wait for video
+      - name: Install video tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Generate connected shots and stitch MP4
         env:
           AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
           PROMPT: ${{ inputs.prompt }}
           SECONDS: ${{ inputs.seconds }}
-          ASPECT_RATIO: ${{ inputs.aspect_ratio }}
+          SEGMENTS: ${{ inputs.segments }}
+          MODEL: ${{ inputs.model }}
+          SIZE: ${{ inputs.size }}
           IMAGE_URL: ${{ inputs.image_url }}
-          CONFIRM_FREE: ${{ inputs.confirm_free }}
+          CONFIRM_PAID: ${{ inputs.confirm_paid }}
         run: |
           python - <<'PY'
-          import json, os, sys, time, urllib.request, urllib.error, urllib.parse
-          if os.environ.get("CONFIRM_FREE") != "Yes - verified $0":
-              raise SystemExit("Stopped safely: verify the current Agnes price is $0 before generation.")
-          key = os.environ.get("AGNES_API_KEY", "")
-          if not key:
-              raise SystemExit("Missing AGNES_API_KEY repository secret.")
-          prompt = os.environ.get("PROMPT", "").strip()
-          if not prompt:
-              raise SystemExit("Prompt is required.")
-          seconds = os.environ.get("SECONDS", "5")
-          if seconds not in {"5", "8", "10", "12"}:
-              raise SystemExit("Unsupported duration.")
-          ratio = os.environ.get("ASPECT_RATIO", "9:16")
-          if ratio not in {"9:16", "16:9", "1:1", "4:3", "3:4", "21:9"}:
-              raise SystemExit("Unsupported aspect ratio.")
-          image_url = os.environ.get("IMAGE_URL", "").strip()
-          model = "agnes-video-2.5-flash"
-          body = {
-              "model": model,
-              "prompt": prompt,
-              "seconds": seconds,
-              "mode": "keyframe" if image_url else "text",
-              "size": "720P",
-              "aspect_ratio": ratio,
-              "n": 1
-          }
-          if image_url:
-              if not image_url.startswith("https://"):
-                  raise SystemExit("Image URL must use HTTPS.")
-              body["first_frame"] = image_url
-          def request(url, data=None):
-              req = urllib.request.Request(
-                  url, data=data,
-                  headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
-                  method="POST" if data is not None else "GET")
+          import json, os, sys, time, urllib.request, urllib.error, urllib.parse, subprocess, base64
+          key=os.environ.get("AGNES_API_KEY","")
+          if not key: raise SystemExit("Missing AGNES_API_KEY repository secret.")
+          prompt=os.environ.get("PROMPT","").strip()
+          if not prompt: raise SystemExit("Prompt is required.")
+          model=os.environ["MODEL"]; size=os.environ["SIZE"]
+          seconds=os.environ["SECONDS"]; segments=int(os.environ["SEGMENTS"])
+          if seconds not in {"4","5","8","10","12"}: raise SystemExit("Each shot must be 4–12 seconds.")
+          if not 1 <= segments <= 10: raise SystemExit("Invalid segment count.")
+          if model=="agnes-video-2.5-flash":
+              if size!="720P": raise SystemExit("Agnes Flash supports 720P only. Select standard model for higher resolution.")
+          elif model=="agnes-video-2.5":
+              if size not in {"720P","1080P","2K"}: raise SystemExit("Unsupported standard-model resolution.")
+              if os.environ.get("CONFIRM_PAID")!="Yes - I accept the current price":
+                  raise SystemExit("Stopped safely: check the current Agnes price and explicitly confirm before paid generation.")
+          else: raise SystemExit("Unsupported model.")
+          image_url=os.environ.get("IMAGE_URL","").strip()
+          if image_url and not image_url.startswith("https://"): raise SystemExit("Reference image must be a public HTTPS URL.")
+          def call(url, data=None):
+              req=urllib.request.Request(url,data=data,headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"},method="POST" if data is not None else "GET")
               try:
-                  with urllib.request.urlopen(req, timeout=60) as r:
-                      return json.loads(r.read().decode("utf-8"))
+                  with urllib.request.urlopen(req,timeout=90) as r: return json.loads(r.read().decode())
               except urllib.error.HTTPError as e:
-                  detail = e.read().decode("utf-8", "replace")[:1200]
-                  if e.code == 429:
-                      raise RuntimeError("RATE_LIMIT: " + detail)
-                  raise RuntimeError("Agnes API HTTP " + str(e.code) + ": " + detail)
-          created = request("https://apihub.agnes-ai.com/v1/videos",
-                            json.dumps(body).encode("utf-8"))
-          video_id = created.get("video_id")
-          if not video_id:
-              raise SystemExit("Agnes did not return video_id: " + json.dumps(created)[:1200])
-          print("Video task created. Waiting for completion; ID: " + video_id)
-          result = None
-          for attempt in range(180):
-              time.sleep(8)
-              try:
-                  result = request("https://apihub.agnes-ai.com/agnesapi?video_id="
-                                   + urllib.parse.quote(video_id)
-                                   + "&model_name=" + model)
-              except RuntimeError as e:
-                  if "RATE_LIMIT" in str(e):
-                      print("Rate limited; waiting 30 seconds before retry.")
-                      time.sleep(30)
-                      continue
-                  raise
-              status = result.get("status", "unknown")
-              progress = result.get("progress", 0)
-              print("Video status: " + str(status) + " | progress: " + str(progress) + "%")
-              if status == "completed":
-                  break
-              if status == "failed":
-                  raise SystemExit("Video generation failed: " + json.dumps(result.get("error", result))[:1200])
-          else:
-              raise SystemExit("Timed out waiting for video. Check Agnes console using video ID: " + video_id)
-          url = result.get("url")
-          if not url or not url.startswith("https://"):
-              raise SystemExit("Agnes completed but returned no valid HTTPS video URL.")
-          print("Downloading completed video...")
-          req = urllib.request.Request(url, headers={"User-Agent": "SYK-Futurestic-AI"})
-          with urllib.request.urlopen(req, timeout=180) as r, open("syk-generated-video.mp4", "wb") as f:
-              while True:
-                  chunk = r.read(1024 * 1024)
-                  if not chunk: break
-                  f.write(chunk)
-          if os.path.getsize("syk-generated-video.mp4") < 1024:
-              raise SystemExit("Downloaded file is unexpectedly small.")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-              f.write("# SYK Futurestic AI — Video ready\n\n")
-              f.write("Model: `" + model + "`  \n")
-              f.write("Resolution: 720P  \nDuration: " + seconds + " seconds  \nAspect ratio: " + ratio + "\n\n")
-              f.write("The MP4 is attached below as a downloadable workflow artifact.\n")
-          print("Video downloaded successfully.")
+                  detail=e.read().decode("utf-8","replace")[:1500]
+                  if e.code==429: raise RuntimeError("RATE_LIMIT: "+detail)
+                  raise RuntimeError("Agnes HTTP "+str(e.code)+": "+detail)
+          clips=[]
+          previous_frame=None
+          for index in range(segments):
+              shot_prompt=prompt
+              if index:
+                  shot_prompt += "\n\nCONTINUITY: This is shot "+str(index+1)+" of "+str(segments)+". Continue the exact same character, face, hair, age, body, costume, props, environment and cinematic style from the supplied first frame. Continue the action naturally; do not redesign or replace the character. Begin exactly from the supplied frame."
+              body={"model":model,"prompt":shot_prompt,"seconds":seconds,"size":size,"aspect_ratio":"9:16","n":1}
+              if index==0 and image_url:
+                  body["mode"]="keyframe"; body["first_frame"]=image_url
+              elif previous_frame:
+                  body["mode"]="keyframe"; body["first_frame"]=previous_frame
+              else:
+                  body["mode"]="text"
+              print("Submitting shot "+str(index+1)+"/"+str(segments)+" using "+model+" "+size)
+              created=call("https://apihub.agnes-ai.com/v1/videos",json.dumps(body).encode())
+              video_id=created.get("video_id")
+              if not video_id: raise SystemExit("No video_id returned: "+json.dumps(created)[:1200])
+              result=None
+              for attempt in range(180):
+                  time.sleep(8)
+                  try: result=call("https://apihub.agnes-ai.com/agnesapi?video_id="+urllib.parse.quote(video_id)+"&model_name="+model)
+                  except RuntimeError as e:
+                      if "RATE_LIMIT" in str(e):
+                          print("Polling rate-limited; waiting 30 seconds.")
+                          time.sleep(30); continue
+                      raise
+                  status=result.get("status","unknown")
+                  print("Shot "+str(index+1)+" status: "+str(status)+" progress "+str(result.get("progress",0))+"%")
+                  if status=="completed": break
+                  if status=="failed": raise SystemExit("Shot failed: "+json.dumps(result.get("error",result))[:1200])
+              else: raise SystemExit("Timed out waiting for shot "+str(index+1)+"; video ID "+video_id)
+              url=result.get("url")
+              if not url or not url.startswith("https://"): raise SystemExit("No valid video URL returned.")
+              clip="shot-"+str(index+1).zfill(2)+".mp4"
+              req=urllib.request.Request(url,headers={"User-Agent":"SYK-Futurestic-AI"})
+              with urllib.request.urlopen(req,timeout=240) as r,open(clip,"wb") as f:
+                  while True:
+                      chunk=r.read(1024*1024)
+                      if not chunk: break
+                      f.write(chunk)
+              if os.path.getsize(clip)<1024: raise SystemExit("Downloaded clip is too small.")
+              clips.append(clip)
+              if index < segments-1:
+                  frame="last-frame-"+str(index+1)+".jpg"
+                  subprocess.run(["ffmpeg","-y","-sseof","-0.15","-i",clip,"-frames:v","1","-q:v","2",frame],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                  with open(frame,"rb") as f: previous_frame="data:image/jpeg;base64,"+base64.b64encode(f.read()).decode()
+          with open("concat.txt","w") as f:
+              for clip in clips: f.write("file '"+os.path.abspath(clip)+"'\n")
+          subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i","concat.txt","-c","copy","SYK-Futurestic-AI-Final.mp4"],check=True)
+          total=int(seconds)*segments
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+              f.write("# SYK Futurestic AI — MP4 ready\n\n")
+              f.write("- Model: `"+model+"`\n- Resolution: "+size+"\n- Shots: "+str(segments)+"\n- Approx. total duration: "+str(total)+" seconds\n- Character continuity: previous shot's final frame used as the next shot's opening frame.\n")
+              f.write("\nThe stitched MP4 is attached below as an artifact.\n")
+          print("Final MP4 ready: "+str(total)+" seconds")
           PY
-      - name: Upload MP4 artifact
+      - name: Upload final MP4
         uses: actions/upload-artifact@v4
         with:
-          name: SYK-Futurestic-AI-Video
-          path: syk-generated-video.mp4
+          name: SYK-Futurestic-AI-Final-MP4
+          path: SYK-Futurestic-AI-Final.mp4
           if-no-files-found: error
           retention-days: 7
