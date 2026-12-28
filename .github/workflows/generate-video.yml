@@ -38,7 +38,7 @@ jobs:
           PROMPT: ${{ inputs.prompt }}
           SECONDS: ${{ inputs.seconds }}
           ASPECT_RATIO: ${{ inputs.aspect_ratio }}
-          IMAGE_URL: ${{ inputs.image_url }}
+          IMAGE_URL: ${{ inputs.image_url }}\n          CONFIRM_FREE: ${{ inputs.confirm_free }}
         run: |
           python - <<'PY'
           import json, os, sys, time, urllib.request, urllib.error, urllib.parse
